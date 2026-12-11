@@ -1,6 +1,6 @@
 # joschkas-clowd
 
-This repo launches a cloud VM on AWS that runs as a Claude Code workspace. You SSH into it, run Claude Code, and it can autonomously write code, clone repos, create branches and PRs — all from the VM, independent of your local machine.
+This repo launches a cloud VM on GCP (default) or AWS that runs as a Claude Code workspace. You SSH into it, run Claude Code, and it can autonomously write code, clone repos, create branches and PRs — all from the VM, independent of your local machine.
 
 Shared memory across multiple VM instances is backed by Cloudflare R2, so Claude's notes, skills, and credentials persist even after the VM shuts down.
 
@@ -15,8 +15,9 @@ Shared memory across multiple VM instances is backed by Cloudflare R2, so Claude
 
 ## Prerequisites
 
-- [SkyPilot](https://skypilot.readthedocs.io/) installed and configured (`pip install skypilot`)
-- AWS credentials configured (`aws configure` or SSO)
+- [SkyPilot](https://skypilot.readthedocs.io/) installed with both cloud extras (`skypilot[aws,gcp]`)
+- GCP (default): `gcloud` installed, access to a GCP project, and `sky-config-gcp.yaml` filled in and installed as `~/.sky/config.yaml` (see below)
+- AWS (`CLOUD=aws`): credentials configured (`aws configure` or SSO)
 - Cloudflare R2 credentials in `~/.cloudflare/r2.credentials` (profile name: `r2`)
 - Cloudflare account ID in `~/.cloudflare/accountid`
 - SkyPilot R2 check passing: `sky check`
@@ -38,21 +39,54 @@ GH_TOKEN="..."   # fine-grained GitHub PAT: Contents + Pull requests read/write 
 
 This file is synced to `~/.env` on the VM and sourced automatically.
 
-### 2. Launch the VM
+### 2. GCP login (default cloud)
 
-Pick a hardware profile at launch time:
+The setup assumes a GCP project without public IPs, so VMs are internal-only: egress goes through Cloud NAT and SSH through an IAP tunnel. SkyPilot needs a client config for this. `sky-config-gcp.yaml` is a template: fill in your project and IAP firewall dest-group and install it once, merging by hand if `~/.sky/config.yaml` already has settings:
 
 ```bash
-CLUSTER="joschkas-" ./launch.sh claude   # Mac-class box for Claude Code (~M4 Pro)   (c8i.4xlarge, 16 vCPU/32 GB, ~$0.75/h)
-CLUSTER="joschkas-" ./launch.sh data     # many CPUs + high network for data eng     (ordered list in run.yaml)
-CLUSTER="joschkas-" ./launch.sh a10      # A10G GPU for whisper/parakeet etc.        (g5.xlarge, ~$1.01/h)
-CLUSTER="joschkas-" ./launch.sh l4       # L4 GPU, 32 vCPU/128 GB, bigger GPU jobs   (g6.8xlarge, ~$2.01/h)
-CLUSTER="joschkas-" ./launch.sh l40s     # L40S 48 GB VRAM, 8 vCPU/64 GB              (g6e.2xlarge, ~$2.24/h)
+sed -e "s/<your-gcp-project>/$(gcloud config get-value project)/" \
+    -e "s/<your-iap-dest-group>/YOUR_DEST_GROUP/" \
+    sky-config-gcp.yaml > ~/.sky/config.yaml
 ```
 
-AWS regions are restricted to an allowlist — `us-east-1`, `us-east-2`, `us-west-2`, `eu-west-1`, `eu-central-1`, `ap-northeast-2` — defined as the `ordered:` preference list in `src/run.yaml`. It is tried top to bottom, so launches land in `us-east-1` unless the instance type is capacity-constrained there, and can never land outside the six. Passing `--infra` to `sky launch` overrides that list and re-opens every AWS region, so don't.
+Then log in. Google logins expire daily, so when `sky` fails with a reauthentication error, log in again:
 
-Extra arguments are passed through to `sky launch` (e.g. `-y`). The cluster name defaults to `joschkas-clowd`; override with `CLUSTER=<name> ./launch.sh ...`. To switch an existing cluster to a different profile, `sky down joschkas-clowd` first — all persistent state lives in R2, not on the VM.
+```bash
+gcloud auth login --update-adc          # user + application-default credentials, one browser flow
+gcloud config set project <your-gcp-project>
+sky api stop && sky api start           # the API server caches credentials
+sky check gcp
+```
+
+On macOS, `/Applications/GCP Login.app` runs these steps in a Terminal window and then lists your VMs in the project (it finds them by SkyPilot's `skypilot-user` label).
+
+### 3. Launch the VM
+
+Pick a hardware profile at launch time. GCP is the default; prefix with `CLOUD=aws` for AWS:
+
+```bash
+# GCP (default)
+CLUSTER="joschkas-" ./launch.sh claude   # 16 vCPU/32 GB box for Claude Code             (c2d-highcpu-16, ~$0.60/h)
+CLUSTER="joschkas-" ./launch.sh data     # many CPUs + high network for data eng         (n2-standard-16, ~$0.78/h)
+CLUSTER="joschkas-" ./launch.sh l4       # L4 GPU, 32 vCPU/128 GB, bigger GPU jobs       (g2-standard-32, ~$1.73/h)
+CLUSTER="joschkas-" ./launch.sh l4-train # L4 GPU, 16 vCPU/64 GB, 700 GB disk, training  (g2-standard-16, ~$1.25/h)
+CLUSTER="joschkas-" ./launch.sh a100     # A100 40 GB, 12 vCPU/85 GB                     (a2-highgpu-1g,  ~$3.67/h)
+
+# AWS
+CLOUD=aws CLUSTER="joschkas-" ./launch.sh claude   # Mac-class box for Claude Code (~M4 Pro)   (c8i.4xlarge, 16 vCPU/32 GB, ~$0.75/h)
+CLOUD=aws CLUSTER="joschkas-" ./launch.sh data     # many CPUs + high network for data eng     (ordered list in resources-aws.yaml)
+CLOUD=aws CLUSTER="joschkas-" ./launch.sh a10      # A10G GPU for whisper/parakeet etc.        (g5.xlarge, ~$1.01/h)
+CLOUD=aws CLUSTER="joschkas-" ./launch.sh l4       # L4 GPU, 32 vCPU/128 GB, bigger GPU jobs   (g6.8xlarge, ~$2.01/h)
+CLOUD=aws CLUSTER="joschkas-" ./launch.sh l40s     # L40S 48 GB VRAM, 8 vCPU/64 GB              (g6e.2xlarge, ~$2.24/h)
+```
+
+AWS regions are restricted to an allowlist — `us-east-1`, `us-east-2`, `us-west-2`, `eu-west-1`, `eu-central-1`, `ap-northeast-2` — defined as the `ordered:` preference list in `src/resources-aws.yaml`. It is tried top to bottom, so launches land in `us-east-1` unless the instance type is capacity-constrained there, and can never land outside the six. Passing `--infra` to `sky launch` overrides that list and re-opens every AWS region, so don't.
+
+GCP regions are restricted the same way, in `src/resources-gcp.yaml`, to the regions where the project has Cloud NAT (edit the list for yours): `us-central1` (tried first), `us-east1`, `us-east4`, `us-west1`, `us-west4`, `europe-west4`, `asia-northeast1`, `asia-northeast3`, `asia-southeast1`. A VM in any other region has no internet. `a10` and `l40s` are AWS-only profiles.
+
+`src/run.yaml` holds the cloud-agnostic task (setup, run, mounts). `launch.sh` prepends `src/resources-<cloud>.yaml` to it, so always launch through `launch.sh`, not `sky launch src/run.yaml`. On GCP the VM login user is `gcpuser`, not `ubuntu`. There is no AWS instance role there, so S3 access from the VM needs `aws sso login`.
+
+Extra arguments are passed through to `sky launch` (e.g. `-y`). The cluster name defaults to `joschkas-clowd`; override with `CLUSTER=<name> ./launch.sh ...`. To switch an existing cluster to a different profile or cloud, `sky down joschkas-clowd` first — all persistent state lives in R2, not on the VM.
 
 Check the VM:
 

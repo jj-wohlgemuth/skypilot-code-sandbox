@@ -1,0 +1,41 @@
+resources:
+  cloud: gcp
+  # Project: taken from `gcloud config`. Written for a project without public
+  # IPs, so VMs are internal-only: egress goes through Cloud NAT and SSH
+  # through IAP, both configured in ~/.sky/config.yaml (copy of
+  # sky-config-gcp.yaml at the repo root). Without that config, provisioning
+  # fails.
+  #
+  # Lowercase mirror of the AWS billing tags: GCP label keys and values must be
+  # lowercase letters, digits, '_' or '-'.
+  labels:
+    application: data_engineering
+    environment: research
+    layer: compute
+    managed-by: skypilot
+    team: mlengineering
+  # REGION ALLOWLIST: the regions where the project has Cloud NAT. A VM anywhere else
+  # comes up with no internet and setup hangs. As on AWS, launch.sh must NOT
+  # pass --infra, which would override these entries.
+  #
+  # `ordered`, tried top to bottom: us-central1 is the cheapest and largest
+  # region. A region without capacity or quota for the requested GPU is
+  # skipped and the next one tried.
+  #
+  # Default profile: data engineering. n2-standard-16 (Intel, 16 vCPU/64 GB,
+  # 32 Gbps). Not C4/N4: those take Hyperdisk only, and SkyPilot 0.13 always
+  # asks for a pd-balanced boot disk, so every zone rejects them with
+  # 'pd-balanced disk type cannot be used by c4-standard-16'. Intel rather than
+  # AMD because local CPU STT is ~20x slower on EPYC hosts.
+  # launch.sh's --instance-type/--gpus flags replace the type in every entry
+  # and leave the regions intact.
+  ordered:
+    - {region: us-central1, instance_type: n2-standard-16}
+    - {region: us-east1, instance_type: n2-standard-16}
+    - {region: us-east4, instance_type: n2-standard-16}
+    - {region: us-west1, instance_type: n2-standard-16}
+    - {region: us-west4, instance_type: n2-standard-16}
+    - {region: europe-west4, instance_type: n2-standard-16}
+    - {region: asia-northeast1, instance_type: n2-standard-16}
+    - {region: asia-northeast3, instance_type: n2-standard-16}
+    - {region: asia-southeast1, instance_type: n2-standard-16}

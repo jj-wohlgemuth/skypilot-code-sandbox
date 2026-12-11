@@ -1,0 +1,25 @@
+# Template SkyPilot client config for a GCP project without public IPs:
+# private-only VMs, Cloud NAT for egress and an IAP tunnel for SSH. Fill in
+# your project and IAP firewall dest-group, then install it (merge by hand if
+# ~/.sky/config.yaml already has settings):
+#
+#   sed -e "s/<your-gcp-project>/$(gcloud config get-value project)/" \
+#       -e "s/<your-iap-dest-group>/YOUR_DEST_GROUP/" \
+#       sky-config-gcp.yaml > ~/.sky/config.yaml
+#   sky api stop && sky api start
+#
+# List only regions where your project has Cloud NAT (a VM elsewhere has no
+# egress), and keep them in sync with src/resources-gcp.yaml. `gcloud` must be
+# on the PATH of the shell that runs `sky` / the API server.
+gcp:
+  use_internal_ips: true
+  ssh_proxy_command:
+    us-central1: gcloud compute start-iap-tunnel %h %p --listen-on-stdin --region=us-central1 --network=default --dest-group=<your-iap-dest-group> --project=<your-gcp-project>
+    us-east1: gcloud compute start-iap-tunnel %h %p --listen-on-stdin --region=us-east1 --network=default --dest-group=<your-iap-dest-group> --project=<your-gcp-project>
+    us-east4: gcloud compute start-iap-tunnel %h %p --listen-on-stdin --region=us-east4 --network=default --dest-group=<your-iap-dest-group> --project=<your-gcp-project>
+    us-west1: gcloud compute start-iap-tunnel %h %p --listen-on-stdin --region=us-west1 --network=default --dest-group=<your-iap-dest-group> --project=<your-gcp-project>
+    us-west4: gcloud compute start-iap-tunnel %h %p --listen-on-stdin --region=us-west4 --network=default --dest-group=<your-iap-dest-group> --project=<your-gcp-project>
+    europe-west4: gcloud compute start-iap-tunnel %h %p --listen-on-stdin --region=europe-west4 --network=default --dest-group=<your-iap-dest-group> --project=<your-gcp-project>
+    asia-northeast1: gcloud compute start-iap-tunnel %h %p --listen-on-stdin --region=asia-northeast1 --network=default --dest-group=<your-iap-dest-group> --project=<your-gcp-project>
+    asia-northeast3: gcloud compute start-iap-tunnel %h %p --listen-on-stdin --region=asia-northeast3 --network=default --dest-group=<your-iap-dest-group> --project=<your-gcp-project>
+    asia-southeast1: gcloud compute start-iap-tunnel %h %p --listen-on-stdin --region=asia-southeast1 --network=default --dest-group=<your-iap-dest-group> --project=<your-gcp-project>

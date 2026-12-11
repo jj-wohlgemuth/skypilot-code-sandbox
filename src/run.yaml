@@ -1,62 +1,8 @@
 name: joschkas_clowd
 
-resources:
-  cloud: aws
-  # AWS billing tags for Cost Explorer attribution (ML-868). Top-level so they
-  # apply to every any_of candidate and survive launch.sh's --instance-type /
-  # --gpus overrides. Applied on FIRST launch only — a running cluster is never
-  # retroactively tagged, so `sky down` before the tags matter.
-  labels:
-    Application: DATA_ENGINEERING
-    Environment: Research
-    Layer: Compute
-    Managed-by: SkyPilot
-    Team: MLEngineering
-  # REGION ALLOWLIST. SkyPilot has no global "allowed regions" config key (only
-  # allowed_clouds), so the allowlist is exactly the set of regions named below:
-  # nothing outside it can ever be provisioned. Because of that, launch.sh must
-  # NOT pass --infra — it overrides these entries and silently re-opens every
-  # AWS region.
-  #
-  # `ordered` (not any_of) means this is a preference list tried top to bottom,
-  # so us-east-1 stays the default and the rest are genuine fallbacks for when
-  # a type is capacity-constrained. any_of would instead pick the cheapest
-  # candidate, which on a price tie drifts into another region for no reason.
-  #
-  # Default profile: data engineering (many CPUs, high network throughput) —
-  # the cross product of allowed regions x those instance types, cheapest type
-  # first, since ordered/any_of entries are alternatives and cannot be given as
-  # two combinable lists. Combinations AWS does not offer are reported and
-  # skipped, not fatal. (Disabled data types: c6in.8xlarge, m5n.8xlarge.)
-  #
-  # For a cheap Claude box or a GPU machine (a10/l4), launch via ./launch.sh —
-  # its --instance-type/--gpus flags replace the type in every entry below and
-  # leave the regions intact, so both the allowlist and the order still hold.
-  ordered:
-    - {region: us-east-1, instance_type: c6i.4xlarge}
-    - {region: us-east-1, instance_type: m5n.4xlarge}
-    - {region: us-east-1, instance_type: m6in.4xlarge}
-    - {region: us-east-1, instance_type: m5zn.6xlarge}
-    - {region: us-east-2, instance_type: c6i.4xlarge}
-    - {region: us-east-2, instance_type: m5n.4xlarge}
-    - {region: us-east-2, instance_type: m6in.4xlarge}
-    - {region: us-east-2, instance_type: m5zn.6xlarge}
-    - {region: us-west-2, instance_type: c6i.4xlarge}
-    - {region: us-west-2, instance_type: m5n.4xlarge}
-    - {region: us-west-2, instance_type: m6in.4xlarge}
-    - {region: us-west-2, instance_type: m5zn.6xlarge}
-    - {region: eu-west-1, instance_type: c6i.4xlarge}
-    - {region: eu-west-1, instance_type: m5n.4xlarge}
-    - {region: eu-west-1, instance_type: m6in.4xlarge}
-    - {region: eu-west-1, instance_type: m5zn.6xlarge}
-    - {region: eu-central-1, instance_type: c6i.4xlarge}
-    - {region: eu-central-1, instance_type: m5n.4xlarge}
-    - {region: eu-central-1, instance_type: m6in.4xlarge}
-    - {region: eu-central-1, instance_type: m5zn.6xlarge}
-    - {region: ap-northeast-2, instance_type: c6i.4xlarge}
-    - {region: ap-northeast-2, instance_type: m5n.4xlarge}
-    - {region: ap-northeast-2, instance_type: m6in.4xlarge}
-    - {region: ap-northeast-2, instance_type: m5zn.6xlarge}
+# Cloud-agnostic part of the task. The `resources:` block lives in
+# resources-<cloud>.yaml; launch.sh concatenates the two, so launch via
+# ./launch.sh rather than `sky launch src/run.yaml` directly.
 
 file_mounts:
   /bucket_data:
@@ -138,7 +84,8 @@ setup: |
 
   # Install build tools (gcc required for packages like pesq) and bubblewrap
   # (required by Claude Code's bash sandbox, enabled in claude-settings.json)
-  sudo apt-get update && sudo apt-get install -y gcc build-essential bubblewrap
+  # plus xclip/xsel (clipboard utilities Claude Code looks for on Linux)
+  sudo apt-get update && sudo apt-get install -y gcc build-essential bubblewrap xclip xsel
 
   # Install ffmpeg
   if ! command -v ffmpeg >/dev/null 2>&1; then
@@ -182,6 +129,28 @@ setup: |
   # Surface CLAUDE.md from any cwd: symlink workdir copy to $HOME
   ln -sf ~/sky_workdir/CLAUDE.md ~/CLAUDE.md
 
+  # One workdir path on every cloud. Claude Code keys conversation history and
+  # project memory by the absolute cwd (~/.claude/projects/-home-ubuntu-sky-workdir),
+  # and the login user is ubuntu on AWS but gcpuser on GCP, so a GCP session in
+  # /home/gcpuser/sky_workdir would see none of the R2-backed history. On GCP,
+  # bind-mount the workdir at /home/ubuntu/sky_workdir (a bind mount, not a
+  # symlink: getcwd() resolves symlinks back to /home/gcpuser) and make `claude`
+  # hop over to that path when started from ~/sky_workdir.
+  if [ "$HOME" != /home/ubuntu ]; then
+    sudo mkdir -p /home/ubuntu/sky_workdir
+    sudo chown "$(id -u):$(id -g)" /home/ubuntu /home/ubuntu/sky_workdir
+    mountpoint -q /home/ubuntu/sky_workdir || sudo mount --bind ~/sky_workdir /home/ubuntu/sky_workdir
+    grep -qs ' /home/ubuntu/sky_workdir ' /etc/fstab || \
+      echo "$HOME/sky_workdir /home/ubuntu/sky_workdir none bind 0 0" | sudo tee -a /etc/fstab >/dev/null
+    # Shells that start in ~/sky_workdir (VSCode, tmux) move over at startup
+    # too, so the prompt shows the path Claude will use.
+    grep -qs '^_sky_workdir_canon()' ~/.bashrc || cat >> ~/.bashrc <<'BASHRC'
+  _sky_workdir_canon() { case "$PWD/" in "$HOME/sky_workdir/"*) cd "/home/ubuntu/sky_workdir${PWD#$HOME/sky_workdir}" ;; esac; }
+  _sky_workdir_canon
+  claude() { _sky_workdir_canon; command claude "$@"; }
+  BASHRC
+  fi
+
   # VSCode Machine settings (apply to all remote workspaces on this VM):
   # - every integrated terminal starts in ~/sky_workdir
   # - "Claude" terminal profile: lands in a tmux session running `claude`
@@ -189,13 +158,15 @@ setup: |
   #   profile stays plain bash.
   # Always overwritten — this repo is the source of truth.
   mkdir -p ~/.vscode-server/data/Machine
+  # /home/ubuntu/sky_workdir on every cloud (bind mount on GCP, see above), so
+  # Claude sessions share one history.
   cat > ~/.vscode-server/data/Machine/settings.json <<'JSON'
   {
     "terminal.integrated.cwd": "/home/ubuntu/sky_workdir",
     "terminal.integrated.profiles.linux": {
       "Claude": {
         "path": "bash",
-        "args": ["-lc", "cd ~/sky_workdir && tmux new -A -s claude claude"],
+        "args": ["-lc", "cd /home/ubuntu/sky_workdir && tmux new -A -s claude claude"],
         "icon": "robot"
       },
       "bash": {
