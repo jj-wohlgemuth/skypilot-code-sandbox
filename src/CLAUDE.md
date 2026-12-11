@@ -1,6 +1,6 @@
 # VM Environment Guide for Claude
 
-You are running on an AWS EC2 instance managed by SkyPilot. This file tells you everything you need to know to get started.
+You are running on a cloud VM managed by SkyPilot: GCP Compute Engine (the default) or AWS EC2. `curl -s -m 2 -H Metadata-Flavor:Google http://metadata.google.internal/computeMetadata/v1/project/project-id` prints the project on GCP and fails on AWS. This file tells you everything you need to know to get started.
 
 ## Environment Variables
 
@@ -41,6 +41,7 @@ Your `~/.claude/` directory is mounted from the R2 bucket `joschkas-clowd/claude
 - `uv` — fast Python package manager (`~/.local/bin/uv`)
 - `gh` — GitHub CLI for PRs and issues
 - `rclone` — R2/S3 file sync
+- `xclip`, `xsel` — clipboard utilities (headless VM: they only work with an X display, e.g. `ssh -X`)
 - `claude` — Claude Code CLI (`~/.claude/local/claude`)
 
 ## Working Directory
@@ -61,7 +62,7 @@ This file is auto-loaded by Claude Code when launched from `~/sky_workdir/`. Bef
 
 1. `gh auth status` — confirm GitHub token auth (uses `GH_TOKEN` from `~/.env`)
 2. `echo $R2_ACCOUNT_ID` — confirm env vars are loaded
-3. `aws sts get-caller-identity` — if it fails, run `aws sso login --profile=default`
+3. `aws sts get-caller-identity` — if it fails, run `aws sso login --profile=default`. On GCP there is no AWS instance role, so S3 access always needs the SSO login.
 
 Then ask the user what they'd like to work on.
 
@@ -78,6 +79,23 @@ When creating new files (reports, analyses, scripts, plots), pick a name that's 
 - Avoid generic names like `REPORT.md`, `findings.md`, `output.csv`, `script.py` even when the directory makes them locally unambiguous.
 - Encode the *topic* in the name, not just the file's role: `silero_vad_calibration.py` beats `calibrate.py`; `wer_el_sweep_dawn_chorus.png` beats `plot.png`.
 - Before settling on a name, ask: "if I saw only this filename in a search result a year from now, would I know what it is?" If not, rename.
+
+## Reporting file paths: full absolute path, one per line
+
+Whenever you reference a file you created, saved, or want the user to open (plots, scripts, reports), print each one as a complete absolute path on its own line — never a base-directory header followed by relative names, even when all files share a directory.
+
+Bad:
+```
+Files are in /home/gcpuser/sky_workdir/rt_wer/:
+- plots/vf_vad_probability_histograms_lb55.png
+- plot_vf_vad_probability_histograms.py
+```
+
+Good:
+- `/home/gcpuser/sky_workdir/rt_wer/plots/vf_vad_probability_histograms_lb55.png`
+- `/home/gcpuser/sky_workdir/rt_wer/plot_vf_vad_probability_histograms.py`
+
+Rationale: the user opens files in VSCode by clicking/copying the printed path; a split path has to be reassembled by hand.
 
 ## Code Quality
 
